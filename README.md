@@ -14,6 +14,15 @@ All virtual machines communicate over an isolated `192.168.122.0/24` NAT virtual
 
 ---
 
+### SIEM Stack Deployment (Docker)
+The Wazuh platform runs as a multi-container Docker Compose stack on `siem-server` (Ubuntu 24.04 LTS), separating log ingestion, indexing, and visualization into three services:
+* **`wazuh.manager`:** Receives encrypted endpoint telemetry (`TCP 1514`) and handles agent enrollment (`TCP 1515`).
+* **`wazuh.indexer`:** OpenSearch-based engine that indexes and stores parsed security events.
+* **`wazuh.dashboard`:** Web UI (`HTTPS 443`) for alert triage, threat hunting, and MITRE ATT&CK mapping.
+---
+> 📄 **Full Deployment Guide:** See [docs/siem-deployment.md](docs/siem-deployment.md) for host prerequisites, kernel tuning, and container setup steps.
+---
+
 ## Detection Test #1: Multiple Windows Logon Failures
 
 ### What I Did
@@ -31,14 +40,30 @@ To verify that Windows Security logs were forwarding properly to the Wazuh serve
 
 ---
 
-## Troubleshooting & Issues Resolved
+## Infrastructure & Telemetry Challenges Solved
 
-1. **Windows 11 VM Failing to Obtain an IP via DHCP (`169.254.x.x`):**
-   * **Cause:** Fresh Windows 11 installations lack VirtIO paravirtualized network drivers, leaving the virtual network adapter uninitialized and unable to reach `virbr0` DHCP.
-   * **Resolution:** Mounted the `virtio-win.iso` image, installed the VirtIO network drivers via Device Manager, and configured a static IP (`192.168.122.60/24`, Gateway `192.168.122.1`) so the address stays consistent across VM snapshots.
-2. **VM Clock Drift Hiding Live Alerts in the Dashboard:**
-   * **Cause:** Pausing and resuming VMs caused `siem-server`'s clock to fall four days behind real time (`2026-11-25` vs. `2026-11-29`), causing Wazuh's default *Last 24 hours* filter to hide newly ingested events even though they were arriving in `alerts.json`.
-   * **Resolution:** Set the `Asia/Jerusalem` timezone, installed `chrony` with `chronyc makestep` to step the clock immediately, and restarted the Wazuh Docker containers.
-3. **Windows Update Contention Prior to Snapshotting:**
-   * **Cause:** Background `wuauserv` update tasks spiked CPU usage and queued updates during clean shutdowns.
-   * **Resolution:** Disabled automatic updates via Registry policy (`NoAutoUpdate=1`)
+Building a reliable SIEM pipeline required diagnosing and fixing several real-world environment issues:
+
+1. **Host Firewall Forwarding for Virtual Bridge (`virbr0`)**
+   * **Problem:** Virtual machines on the `192.168.122.0/24` NAT network could communicate locally with the host, but outbound internet access and routed traffic were blocked by the Arch Linux host firewall.
+   * **Fix:** Added explicit firewall forwarding rules allowing routed traffic to and from the `virbr0` virtual network interface.
+   * **Why It Matters:** Demonstrates practical Linux networking and firewall configuration (`FORWARD` chain / NAT routing) required for VMs to pull security packages, threat feeds, and updates safely.
+
+2. **Endpoint Network Connectivity & Static Addressing**
+   * **Problem:** The Windows 11 VM failed to pull a DHCP address (`169.254.x.x`) because fresh Windows installs lack VirtIO virtual network drivers.
+   * **Fix:** Installed the VirtIO network drivers (`virtio-win.iso`) and assigned a static IP (`192.168.122.60/24`).
+   * **Why It Matters:** Ensures the Wazuh agent maintains a stable, predictable connection to the SIEM server across VM reboots and snapshots.
+
+3. **SIEM Clock Synchronization & Alert Visibility**
+   * **Problem:** Pausing and resuming VMs caused the Ubuntu SIEM server's clock to fall behind real time, hiding live incoming alerts from the dashboard's *Last 24 hours* view.
+   * **Fix:** Configured the `Asia/Jerusalem` timezone and used `chrony` (`chronyc makestep`) to force immediate time synchronization.
+   * **Why It Matters:** Accurate time sync (NTP) across endpoints and SIEM servers is critical in SOC operations so log timestamps align during incident investigation.
+
+---
+
+## Roadmap
+- [x] Deploy Dockerized single-node Wazuh SIEM stack on Ubuntu Server
+- [x] Enroll Windows 11 endpoint agent and verify Event ID `4625` / Rule `60204` alerting
+- [ ] Install **Sysmon** for granular process creation and network connection logs
+- [ ] Deploy Arch Linux attacker VM (`192.168.122.70`) for Nmap scans and credential simulations
+- [ ] Write custom Wazuh detection rules (`local_rules.xml`) and tune false positives
